@@ -1,37 +1,38 @@
-import { useEffect } from 'react';
-import { Outlet } from 'react-router-dom';
+import React from 'react';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '@/lib/AuthContext';
-import UserNotRegisteredError from '@/components/UserNotRegisteredError';
+import { Loader2 } from 'lucide-react';
 
-const DefaultFallback = () => (
-  <div className="fixed inset-0 flex items-center justify-center">
-    <div className="w-8 h-8 border-4 border-slate-200 border-t-slate-800 rounded-full animate-spin"></div>
-  </div>
-);
+const STAFF_ROLES = ['admin', 'manager', 'staff'];
 
-export default function ProtectedRoute({ fallback = <DefaultFallback />, unauthenticatedElement }) {
-  const { isAuthenticated, isLoadingAuth, authChecked, authError, checkUserAuth } = useAuth();
+export default function ProtectedRoute({ unauthenticatedElement }) {
+  const { user, profile, role, isStaff, isAuthenticated, isLoadingAuth, loading } = useAuth();
+  const location = useLocation();
+  const checking = isLoadingAuth ?? loading;
 
-  useEffect(() => {
-    if (!authChecked && !isLoadingAuth) {
-      checkUserAuth();
-    }
-  }, [authChecked, isLoadingAuth, checkUserAuth]);
-
-  if (isLoadingAuth || !authChecked) {
-    return fallback;
+  // 1. Wait until authentication and role verification are completely loaded
+  if (checking) {
+    return (
+      <div className="min-h-screen bg-sand/20 flex items-center justify-center text-navy/50 gap-2">
+        <Loader2 className="animate-spin text-[#C5A059]" size={24} />
+        <span className="text-sm font-semibold">Verifying guest credentials…</span>
+      </div>
+    );
   }
 
-  if (authError) {
-    if (authError.type === 'user_not_registered') {
-      return <UserNotRegisteredError />;
-    }
-    return unauthenticatedElement;
+  // 2. Unauthenticated -> Redirect to Guest Login
+  if (!isAuthenticated || !user) {
+    return unauthenticatedElement || <Navigate to="/login" state={{ from: location }} replace />;
   }
 
-  if (!isAuthenticated) {
-    return unauthenticatedElement;
+  // 3. Multi-layer check: If user is Staff or Admin, block guest portal and redirect to Admin Dashboard
+  const detectedRole = String(profile?.role || role || user?.user_metadata?.role || '').toLowerCase().trim();
+  const isStaffAccount = isStaff || STAFF_ROLES.includes(detectedRole);
+
+  if (isStaffAccount) {
+    return <Navigate to="/admin-dashboard" replace />;
   }
 
+  // 4. Authorized Guest User
   return <Outlet />;
 }

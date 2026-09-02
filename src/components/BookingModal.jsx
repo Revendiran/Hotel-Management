@@ -1,202 +1,401 @@
-import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { X, Check, Loader2, BedDouble, ArrowRight } from 'lucide-react';
-import { base44 } from '@/api/base44Client';
-import { useLang } from '@/lib/LanguageContext';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { supabase } from '@/api/supabaseClient';
+import { useAuth } from '@/lib/AuthContext';
+import { X, Calendar, BedDouble, Users, ShieldCheck, Loader2 } from 'lucide-react';
 
-const GST_RATE = 0.12;
-const EXTRA_BED_FEE = 500;
+const FALLBACK_ROOMS = [
+  {
+    id: '11111111-1111-1111-1111-111111111111',
+    name: 'Executive Deluxe Room',
+    type: 'Deluxe King',
+    base_tariff: 2200,
+    available: true,
+  },
+  {
+    id: '22222222-2222-2222-2222-222222222222',
+    name: 'Sangamam Grand Suite',
+    type: 'Suite',
+    base_tariff: 3800,
+    available: true,
+  },
+  {
+    id: '33333333-3333-3333-3333-333333333333',
+    name: 'Transit Standard Room',
+    type: 'Single / Twin',
+    base_tariff: 1500,
+    available: true,
+  },
+];
 
 export default function BookingModal({ room, query, onClose }) {
-  const { t } = useLang();
-  const [step, setStep] = useState(1);
-  const [saving, setSaving] = useState(false);
-  const [done, setDone] = useState(null);
+  const navigate = useNavigate();
+  const { user, profile } = useAuth();
+  const [rooms, setRooms] = useState([]);
+  const [loadingRooms, setLoadingRooms] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
 
-  const baseTariff = room?.base_tariff || 2500;
-  const mode = query?.mode || 'Nightly';
-  const todayStr = new Date().toISOString().split('T')[0];
-  const tomorrowStr = new Date(Date.now() + 86400000).toISOString().split('T')[0];
-  const checkIn = query?.checkIn || todayStr;
-  const checkOut = query?.checkOut || (mode === 'Nightly' ? tomorrowStr : todayStr);
+  // Form State
+  const [selectedRoomId, setSelectedRoomId] = useState(room?.id || '');
+  const [bookingMode, setBookingMode] = useState('Nightly');
+  const [checkIn, setCheckIn] = useState(query?.checkIn || new Date().toISOString().split('T')[0]);
+  const [checkOut, setCheckOut] = useState(
+    query?.checkOut || new Date(Date.now() + 86400000).toISOString().split('T')[0]
+  );
+  const [numGuests, setNumGuests] = useState(query?.guests || 1);
+  const [extraBed, setExtraBed] = useState(false);
+  const [guestName, setGuestName] = useState(profile?.full_name || '');
+  const [guestPhone, setGuestPhone] = useState(profile?.phone || '');
+  const [guestEmail, setGuestEmail] = useState(user?.email || '');
+  const [companyName, setCompanyName] = useState(profile?.company_name || '');
+  const [gstin, setGstin] = useState(profile?.gstin || '');
+  const [paymentChoice, setPaymentChoice] = useState('Pay at Hotel');
 
-  const nights = (mode === 'Nightly' && checkIn && checkOut)
-    ? Math.max(1, Math.round((new Date(checkOut) - new Date(checkIn)) / 86400000))
-    : 0;
-  const hours = mode === '6-Hour Day-Use' ? 6 : mode === '12-Hour Day-Use' ? 12 : 0;
+  useEffect(() => {
+    supabase
+      .from('rooms')
+      .select('*')
+      .eq('available', true)
+      .order('base_tariff', { ascending: true })
+      .then(({ data, error: fetchError }) => {
+        if (fetchError || !data || data.length === 0) {
+          setRooms(FALLBACK_ROOMS);
+          if (!selectedRoomId) setSelectedRoomId(room?.id || FALLBACK_ROOMS[0].id);
+        } else {
+          setRooms(data);
+          if (!selectedRoomId) setSelectedRoomId(room?.id || data[0].id);
+        }
+      })
+      .catch(() => {
+        setRooms(FALLBACK_ROOMS);
+        if (!selectedRoomId) setSelectedRoomId(room?.id || FALLBACK_ROOMS[0].id);
+      })
+      .finally(() => setLoadingRooms(false));
+  }, [room, selectedRoomId]);
 
-  const [form, setForm] = useState({
-    guest_name: '', guest_phone: '', guest_email: '',
-    num_guests: query?.guests || 2, extra_bed: false,
-    company_name: '', gstin: '',
-    payment_choice: 'Pay at Hotel',
-  });
+  const activeRoom = useMemo(() => {
+    return rooms.find((r) => r.id === selectedRoomId) || room || rooms[0] || FALLBACK_ROOMS[0];
+  }, [rooms, selectedRoomId, room]);
 
-  const update = (k, v) => setForm(f => ({ ...f, [k]: v }));
+  const { nights, roomTotal, gstAmount, grandTotal } = useMemo(() => {
+    const baseTariff = Number(activeRoom?.base_tariff || 2000);
+    let base = 0;
+    let n = 1;
 
-  const baseAmount = mode === 'Nightly' ? baseTariff * nights : baseTariff * (hours / 12);
-  const extraBedAmt = form.extra_bed ? EXTRA_BED_FEE * (nights || 1) : 0;
-  const gstAmt = Math.round((baseAmount + extraBedAmt) * GST_RATE);
-  const total = Math.round(baseAmount + extraBedAmt + gstAmt);
+    if (bookingMode === 'Nightly') {
+      const d1 = new Date(checkIn);
+      const d2 = new Date(checkOut);
+      const diffTime = Math.max(86400000, d2 - d1);
+      n = Math.round(diffTime / 86400000);
+      base = baseTariff * n;
+    } else if (bookingMode === '6-Hour Day-Use') {
+      base = Math.round(baseTariff * 0.5);
+    } else if (bookingMode === '12-Hour Day-Use') {
+      base = Math.round(baseTariff * 0.75);
+    }
 
-  const phoneValid = /^[6-9]\d{9}$/.test(form.guest_phone.replace(/\s|-/g, ''));
+    if (extraBed) {
+      base += 500 * (bookingMode === 'Nightly' ? n : 1);
+    }
 
-  const submit = async () => {
-    setSaving(true);
+    const gst = Math.round(base * 0.12);
+    return {
+      nights: n,
+      roomTotal: base,
+      gstAmount: gst,
+      grandTotal: base + gst,
+    };
+  }, [activeRoom, bookingMode, checkIn, checkOut, extraBed]);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+
+    if (!guestName.trim() || !guestPhone.trim()) {
+      setError('Guest name and mobile number are required.');
+      return;
+    }
+
+    setSubmitting(true);
     try {
-      const record = await base44.entities.Booking.create({
-        guest_name: form.guest_name,
-        guest_phone: '+91' + form.guest_phone.replace(/\s|-/g, ''),
-        guest_email: form.guest_email,
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const validRoomId = isUuid.test(activeRoom?.id) ? activeRoom.id : null;
+
+      const payload = {
+        user_id: user?.id || null,
+        room_id: validRoomId,
+        room_type: activeRoom?.name || activeRoom?.type || 'Standard Room',
+        booking_mode: bookingMode,
         check_in: checkIn,
-        check_out: checkOut,
-        booking_mode: mode,
-        room_type: room?.type || query?.roomType || 'Deluxe',
-        room_id: room?.id,
-        num_guests: form.num_guests,
-        extra_bed: form.extra_bed,
-        company_name: form.company_name,
-        gstin: form.gstin,
-        payment_choice: form.payment_choice,
-        total_amount: total,
-        status: 'Pending',
-      });
-      setDone(record);
-    } catch (e) {
-      alert('Could not save booking. Please try again.');
+        check_out: bookingMode === 'Nightly' ? checkOut : checkIn,
+        num_guests: Number(numGuests),
+        extra_bed: Boolean(extraBed),
+        guest_name: guestName.trim(),
+        guest_phone: guestPhone.trim(),
+        guest_email: guestEmail.trim() || null,
+        company_name: companyName.trim() || null,
+        gstin: gstin.trim() || null,
+        payment_choice: paymentChoice,
+        total_amount: grandTotal,
+        status: paymentChoice === 'Paid Online' ? 'Confirmed' : 'Pending',
+      };
+
+      const { data, error: insertError } = await supabase
+        .from('bookings')
+        .insert([payload])
+        .select()
+        .single();
+
+      if (insertError) throw insertError;
+
+      onClose();
+      navigate(`/booking-confirmation?id=${data.id}`);
+    } catch (err) {
+      setError(err.message || 'Could not complete reservation. Please try again.');
     } finally {
-      setSaving(false);
+      setSubmitting(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-navy/70 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90svh] overflow-y-auto">
-        <div className="sticky top-0 bg-white border-b border-sand/60 px-6 py-4 flex items-center justify-between z-10">
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-navy/70 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="bg-white w-full max-w-3xl rounded-3xl shadow-2xl border border-sand overflow-hidden relative animate-in fade-in zoom-in-95 duration-200">
+        <div className="bg-navy px-6 py-5 text-white flex items-center justify-between">
           <div>
-            <h3 className="font-display text-lg font-bold text-navy">{t.booking.title}</h3>
-            <div className="flex items-center gap-2 mt-1 text-xs text-navy/50">
-              <BedDouble size={13} /> {room?.name} · {mode}
-            </div>
+            <h2 className="font-display text-xl font-bold">Reserve Your Stay</h2>
+            <p className="text-xs text-white/60 mt-0.5">Sangamam Residency · Direct Reservation</p>
           </div>
-          <button onClick={onClose} className="p-2 rounded-lg hover:bg-sand/60 text-navy/60"><X size={20} /></button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors"
+          >
+            <X size={18} />
+          </button>
         </div>
 
-        {done ? (
-          <div className="p-8 text-center">
-            <div className="w-16 h-16 rounded-full bg-green-100 flex items-center justify-center mx-auto mb-4">
-              <Check className="text-green-600" size={32} />
-            </div>
-            <h4 className="font-display text-xl font-bold text-navy">{t.booking.success}</h4>
-            <p className="mt-2 text-navy/60 text-sm">{t.booking.successMsg}</p>
-            <div className="mt-4 px-4 py-3 rounded-lg bg-sand/50 text-sm text-navy/80">
-              Ref: <span className="font-mono font-semibold">{done.id?.slice(0, 8)}</span> · ₹{total.toLocaleString('en-IN')}
-            </div>
-            <div className="mt-6 flex gap-3">
-              <button onClick={onClose} className="px-5 py-2.5 rounded-xl border border-sand text-navy font-semibold text-sm hover:bg-sand/40 transition-colors">Close</button>
-              <Link to={`/booking-confirmation?id=${done.id}`} className="flex-1 flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-navy text-white font-semibold text-sm hover:bg-navy/90 transition-colors">
-                View Confirmation <ArrowRight size={15} />
-              </Link>
-            </div>
-          </div>
-        ) : (
-          <div className="p-6">
-            {/* Steps indicator */}
-            <div className="flex items-center gap-2 mb-6">
-              {[1, 2].map(n => (
-                <div key={n} className="flex items-center gap-2 flex-1">
-                  <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${step >= n ? 'bg-navy text-white' : 'bg-sand text-navy/40'}`}>{n}</div>
-                  <span className={`text-xs font-medium ${step >= n ? 'text-navy' : 'text-navy/40'}`}>{n === 1 ? t.booking.step1 : t.booking.step2}</span>
-                  {n === 1 && <div className={`flex-1 h-px ${step >= 2 ? 'bg-navy' : 'bg-sand'}`} />}
-                </div>
-              ))}
-            </div>
-
-            {step === 1 && (
-              <div className="space-y-3">
-                <div>
-                  <label className="text-xs font-medium text-navy/60">{t.booking.name}</label>
-                  <input value={form.guest_name} onChange={e => update('guest_name', e.target.value)} className="mt-1 w-full px-3.5 py-2.5 rounded-lg border border-sand text-navy text-sm outline-none focus:border-gold" />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-navy/60">{t.booking.phone}</label>
-                  <div className="mt-1 flex">
-                    <span className="px-3 flex items-center rounded-l-lg border border-r-0 border-sand bg-sand/40 text-navy/70 text-sm">+91</span>
-                    <input value={form.guest_phone} onChange={e => update('guest_phone', e.target.value)} placeholder="9876543210" className="w-full px-3.5 py-2.5 rounded-r-lg border border-sand text-navy text-sm outline-none focus:border-gold" />
-                  </div>
-                  {form.guest_phone && !phoneValid && <p className="mt-1 text-xs text-red-500">Enter a valid 10-digit Indian mobile number.</p>}
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-navy/60">{t.booking.email}</label>
-                  <input value={form.guest_email} onChange={e => update('guest_email', e.target.value)} className="mt-1 w-full px-3.5 py-2.5 rounded-lg border border-sand text-navy text-sm outline-none focus:border-gold" />
-                </div>
-                <label className="flex items-center gap-2.5 pt-1 cursor-pointer">
-                  <input type="checkbox" checked={form.extra_bed} onChange={e => update('extra_bed', e.target.checked)} className="w-4 h-4 accent-gold" />
-                  <span className="text-sm text-navy/70">{t.booking.extraBed} (+₹{EXTRA_BED_FEE})</span>
-                </label>
-
-                <details className="pt-2">
-                  <summary className="text-sm font-medium text-navy/70 cursor-pointer select-none">{t.booking.gst}</summary>
-                  <div className="mt-2 space-y-2">
-                    <input value={form.company_name} onChange={e => update('company_name', e.target.value)} placeholder={t.booking.company} className="w-full px-3.5 py-2.5 rounded-lg border border-sand text-navy text-sm outline-none focus:border-gold" />
-                    <input value={form.gstin} onChange={e => update('gstin', e.target.value)} placeholder={t.booking.gstin} className="w-full px-3.5 py-2.5 rounded-lg border border-sand text-navy text-sm outline-none focus:border-gold" />
-                  </div>
-                </details>
-
-                <button disabled={!form.guest_name || !phoneValid} onClick={() => setStep(2)} className="w-full mt-2 px-5 py-3 rounded-xl bg-navy text-white font-semibold text-sm disabled:opacity-40 disabled:cursor-not-allowed hover:bg-navy/90 transition-colors">
-                  Continue
-                </button>
-              </div>
-            )}
-
-            {step === 2 && (
-              <div className="space-y-4">
-                {/* Summary */}
-                <div className="rounded-xl bg-sand/40 p-4 space-y-2 text-sm">
-                  <div className="font-semibold text-navy mb-1">{t.booking.summary}</div>
-                  <Row label={`${t.booking.room}: ${room?.name}`} value="" />
-                  <Row label={mode === 'Nightly' ? `${nights} ${t.booking.nights}` : `${hours} ${t.booking.hours}`} value={`₹${Math.round(baseAmount).toLocaleString('en-IN')}`} />
-                  {form.extra_bed && <Row label={t.booking.extraBedFee} value={`₹${extraBedAmt.toLocaleString('en-IN')}`} />}
-                  <Row label={t.booking.gstAmt} value={`₹${gstAmt.toLocaleString('en-IN')}`} />
-                  <div className="pt-2 border-t border-sand flex justify-between font-bold text-navy">
-                    <span>{t.booking.total}</span><span>₹{total.toLocaleString('en-IN')}</span>
-                  </div>
-                </div>
-
-                {/* Payment choice */}
-                <div className="space-y-2">
-                  {[t.booking.payFull, t.booking.payToken, t.booking.payHotel].map((label, i) => {
-                    const val = ['100% Online Advance', '20% Advance Token', 'Pay at Hotel'][i];
-                    return (
-                      <label key={val} className={`flex items-center gap-3 px-4 py-3 rounded-lg border cursor-pointer transition-colors ${form.payment_choice === val ? 'border-gold bg-gold/10' : 'border-sand hover:border-gold/40'}`}>
-                        <input type="radio" name="pay" checked={form.payment_choice === val} onChange={() => update('payment_choice', val)} className="accent-gold" />
-                        <span className="text-sm text-navy font-medium">{label}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-
-                <div className="flex gap-3">
-                  <button onClick={() => setStep(1)} className="px-5 py-3 rounded-xl border border-sand text-navy font-semibold text-sm hover:bg-sand/40 transition-colors">{t.booking.back}</button>
-                  <button onClick={submit} disabled={saving} className="flex-1 flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-gold text-navy font-semibold text-sm disabled:opacity-60 hover:bg-gold/90 transition-colors">
-                    {saving ? <><Loader2 size={16} className="animate-spin" /> Saving...</> : t.booking.confirm}
-                  </button>
-                </div>
-              </div>
-            )}
+        {error && (
+          <div className="mx-6 mt-4 p-3 bg-red-50 text-red-700 text-xs rounded-xl border border-red-200">
+            {error}
           </div>
         )}
-      </div>
-    </div>
-  );
-}
 
-function Row({ label, value }) {
-  return (
-    <div className="flex justify-between text-navy/70">
-      <span>{label}</span>
-      {value && <span className="font-medium text-navy">{value}</span>}
+        {loadingRooms ? (
+          <div className="py-20 text-center text-navy/40 flex items-center justify-center gap-2">
+            <Loader2 className="animate-spin" size={20} /> Loading room options…
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="p-6 space-y-6">
+            <div>
+              <label className="text-xs font-semibold uppercase tracking-wider text-navy/50">1. Room & Stay Type</label>
+              <div className="mt-2 grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs text-navy/70 font-medium">Room Category</label>
+                  <select
+                    value={selectedRoomId}
+                    onChange={(e) => setSelectedRoomId(e.target.value)}
+                    className="mt-1 w-full px-3 py-2.5 rounded-xl border border-sand bg-white text-sm text-navy outline-none focus:border-gold"
+                  >
+                    {rooms.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name} (₹{r.base_tariff}/night)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs text-navy/70 font-medium">Booking Mode</label>
+                  <select
+                    value={bookingMode}
+                    onChange={(e) => setBookingMode(e.target.value)}
+                    className="mt-1 w-full px-3 py-2.5 rounded-xl border border-sand bg-white text-sm text-navy outline-none focus:border-gold"
+                  >
+                    <option value="Nightly">Nightly Stay</option>
+                    <option value="6-Hour Day-Use">6-Hour Transit Day-Use</option>
+                    <option value="12-Hour Day-Use">12-Hour Transit Day-Use</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="mt-3 grid sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="text-xs text-navy/70 font-medium">Check-In</label>
+                  <input
+                    type="date"
+                    required
+                    value={checkIn}
+                    onChange={(e) => {
+                      setCheckIn(e.target.value);
+                      if (new Date(e.target.value) >= new Date(checkOut)) {
+                        const nextDay = new Date(new Date(e.target.value).getTime() + 86400000);
+                        setCheckOut(nextDay.toISOString().split('T')[0]);
+                      }
+                    }}
+                    className="mt-1 w-full px-3 py-2 rounded-xl border border-sand text-sm text-navy outline-none focus:border-gold"
+                  />
+                </div>
+                {bookingMode === 'Nightly' && (
+                  <div>
+                    <label className="text-xs text-navy/70 font-medium">Check-Out</label>
+                    <input
+                      type="date"
+                      required
+                      min={checkIn}
+                      value={checkOut}
+                      onChange={(e) => setCheckOut(e.target.value)}
+                      className="mt-1 w-full px-3 py-2 rounded-xl border border-sand text-sm text-navy outline-none focus:border-gold"
+                    />
+                  </div>
+                )}
+                <div>
+                  <label className="text-xs text-navy/70 font-medium">Guests</label>
+                  <select
+                    value={numGuests}
+                    onChange={(e) => setNumGuests(e.target.value)}
+                    className="mt-1 w-full px-3 py-2 rounded-xl border border-sand bg-white text-sm text-navy outline-none focus:border-gold"
+                  >
+                    {[1, 2, 3, 4].map((n) => (
+                      <option key={n} value={n}>
+                        {n} Guest{n > 1 ? 's' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="mt-3">
+                <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-navy">
+                  <input
+                    type="checkbox"
+                    checked={extraBed}
+                    onChange={(e) => setExtraBed(e.target.checked)}
+                    className="rounded border-sand text-navy focus:ring-gold"
+                  />
+                  Add Extra Bed (+₹500)
+                </label>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-sand/60">
+              <label className="text-xs font-semibold uppercase tracking-wider text-navy/50">2. Primary Guest Information</label>
+              <div className="mt-2 grid sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="text-xs text-navy/70 font-medium">Full Name *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="John Doe"
+                    value={guestName}
+                    onChange={(e) => setGuestName(e.target.value)}
+                    className="mt-1 w-full px-3 py-2 rounded-xl border border-sand text-sm text-navy outline-none focus:border-gold"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-navy/70 font-medium">Mobile Phone *</label>
+                  <input
+                    type="tel"
+                    required
+                    placeholder="+91 98765 43210"
+                    value={guestPhone}
+                    onChange={(e) => setGuestPhone(e.target.value)}
+                    className="mt-1 w-full px-3 py-2 rounded-xl border border-sand text-sm text-navy outline-none focus:border-gold"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-navy/70 font-medium">Email Address</label>
+                  <input
+                    type="email"
+                    placeholder="john@example.com"
+                    value={guestEmail}
+                    onChange={(e) => setGuestEmail(e.target.value)}
+                    className="mt-1 w-full px-3 py-2 rounded-xl border border-sand text-sm text-navy outline-none focus:border-gold"
+                  />
+                </div>
+              </div>
+
+              <div className="mt-3 grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs text-navy/50">Company Name (Optional)</label>
+                  <input
+                    type="text"
+                    placeholder="Sangamam Traders"
+                    value={companyName}
+                    onChange={(e) => setCompanyName(e.target.value)}
+                    className="mt-1 w-full px-3 py-2 rounded-xl border border-sand text-sm text-navy outline-none focus:border-gold"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-navy/50">GSTIN (Optional)</label>
+                  <input
+                    type="text"
+                    placeholder="33AAAAA0000A1Z5"
+                    value={gstin}
+                    onChange={(e) => setGstin(e.target.value.toUpperCase())}
+                    className="mt-1 w-full px-3 py-2 rounded-xl border border-sand text-sm text-navy outline-none focus:border-gold font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-sand/60 bg-sand/20 -mx-6 px-6 py-4">
+              <div className="grid sm:grid-cols-2 gap-4 items-center">
+                <div>
+                  <label className="text-xs font-semibold uppercase tracking-wider text-navy/50">3. Payment Preference</label>
+                  <div className="mt-2 space-y-1.5">
+                    {['Pay at Hotel', '20% Advance Token', 'Paid Online'].map((option) => (
+                      <label key={option} className="flex items-center gap-2 text-xs font-medium text-navy cursor-pointer">
+                        <input
+                          type="radio"
+                          name="paymentOption"
+                          value={option}
+                          checked={paymentChoice === option}
+                          onChange={(e) => setPaymentChoice(e.target.value)}
+                          className="text-navy focus:ring-gold"
+                        />
+                        {option}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-2xl p-4 border border-sand/60 space-y-1 text-xs">
+                  <div className="flex justify-between text-navy/60">
+                    <span>Room charges ({bookingMode})</span>
+                    <span>₹{roomTotal.toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className="flex justify-between text-navy/60">
+                    <span>GST (12%)</span>
+                    <span>₹{gstAmount.toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className="flex justify-between font-bold text-navy text-sm pt-2 border-t border-sand/50">
+                    <span>Total Payable</span>
+                    <span className="text-gold font-display text-base">₹{grandTotal.toLocaleString('en-IN')}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-5 flex gap-3">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="flex-1 py-3 rounded-xl border border-sand bg-white text-navy font-semibold text-sm hover:bg-sand/40 transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="flex-1 py-3 rounded-xl bg-navy text-white font-semibold text-sm hover:bg-navy/90 transition-colors flex items-center justify-center gap-2 shadow-sm"
+                >
+                  {submitting ? <Loader2 size={16} className="animate-spin" /> : <ShieldCheck size={16} />} Confirm & Reserve
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+      </div>
     </div>
   );
 }

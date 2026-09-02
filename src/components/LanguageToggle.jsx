@@ -3,17 +3,30 @@ import { useLang } from '@/lib/LanguageContext';
 
 export default function LanguageToggle() {
   const { lang, setLang } = useLang();
+
   return (
-    <div className="inline-flex items-center rounded-full border border-gold/40 bg-white/5 p-0.5 text-xs font-medium">
+    <div className="inline-flex items-center rounded-full border border-gold/40 bg-white/10 p-0.5 text-xs font-semibold backdrop-blur-sm">
       <button
+        type="button"
         onClick={() => setLang('en')}
-        className={`px-3 py-1 rounded-full transition-all ${lang === 'en' ? 'bg-gold text-navy' : 'text-foreground/70 hover:text-foreground'}`}
+        className={`px-2.5 py-1 rounded-full transition-all duration-200 ${
+          lang === 'en'
+            ? 'bg-gold text-navy shadow-sm'
+            : 'text-white/80 hover:text-white'
+        }`}
+        aria-label="Switch to English"
       >
         EN
       </button>
       <button
+        type="button"
         onClick={() => setLang('ta')}
-        className={`px-3 py-1 rounded-full transition-all ${lang === 'ta' ? 'bg-gold text-navy' : 'text-foreground/70 hover:text-foreground'}`}
+        className={`px-2.5 py-1 rounded-full transition-all duration-200 ${
+          lang === 'ta'
+            ? 'bg-gold text-navy shadow-sm'
+            : 'text-white/80 hover:text-white'
+        }`}
+        aria-label="தமிழுக்கு மாற்றவும்"
       >
         தமிழ்
       </button>

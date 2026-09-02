@@ -3,12 +3,14 @@ import { MapPin, Phone, Mail, Clock, Send, Check } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import WhatsAppFab from '@/components/WhatsAppFab';
+import BookingModal from '@/components/BookingModal';
 import { useLang } from '@/lib/LanguageContext';
 
 export default function Contact() {
   const { t } = useLang();
   const [form, setForm] = useState({ name: '', email: '', phone: '', subject: '', message: '' });
   const [sent, setSent] = useState(false);
+  const [bookingOpen, setBookingOpen] = useState(false);
 
   const update = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
@@ -21,7 +23,7 @@ export default function Contact() {
 
   return (
     <div className="min-h-screen bg-sand/30">
-      <Navbar onBookClick={() => {}} />
+      <Navbar onBookClick={() => setBookingOpen(true)} />
 
       {/* Hero */}
       <section className="pt-28 pb-12 bg-navy relative overflow-hidden">
@@ -38,13 +40,13 @@ export default function Contact() {
           {/* Info */}
           <div>
             <h2 className="font-display text-2xl font-bold text-navy">Sangamam Residency</h2>
-            <p className="mt-2 text-navy/60 text-sm">{t.footer.addr}</p>
+            <p className="mt-2 text-navy/60 text-sm">{t?.footer?.addr || 'Erode, Tamil Nadu'}</p>
 
             <div className="mt-6 space-y-4">
-              <InfoRow icon={<MapPin size={18} />} label="Address" value={t.footer.addr} />
+              <InfoRow icon={<MapPin size={18} />} label="Address" value={t?.footer?.addr || 'Erode, Tamil Nadu 638001'} />
               <InfoRow icon={<Phone size={18} />} label="Phone" value="+91 424 222 0000" href="tel:+914242220000" />
               <InfoRow icon={<Mail size={18} />} label="Email" value="stay@sangamamresidency.in" href="mailto:stay@sangamamresidency.in" />
-              <InfoRow icon={<Clock size={18} />} label="Front Desk" value={t.footer.hours} />
+              <InfoRow icon={<Clock size={18} />} label="Front Desk" value={t?.footer?.hours || '24/7 Available'} />
             </div>
 
             {/* Map */}
@@ -91,6 +93,10 @@ export default function Contact() {
 
       <Footer />
       <WhatsAppFab />
+
+      {bookingOpen && (
+        <BookingModal onClose={() => setBookingOpen(false)} />
+      )}
     </div>
   );
 }

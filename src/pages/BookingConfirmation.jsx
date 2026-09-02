@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { base44 } from '@/api/base44Client';
+import { supabase } from '@/api/supabaseClient';
 import { Check, CalendarDays, BedDouble, Receipt, Printer, ArrowLeft, Loader2 } from 'lucide-react';
 
 export default function BookingConfirmation() {
@@ -12,8 +12,16 @@ export default function BookingConfirmation() {
 
   useEffect(() => {
     if (!id) { setError(true); setLoading(false); return; }
-    base44.entities.Booking.get(id)
-      .then(setBooking)
+    
+    supabase
+      .from('bookings')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle()
+      .then(({ data, error: fetchErr }) => {
+        if (fetchErr || !data) setError(true);
+        else setBooking(data);
+      })
       .catch(() => setError(true))
       .finally(() => setLoading(false));
   }, [id]);
@@ -54,7 +62,6 @@ export default function BookingConfirmation() {
           <button onClick={() => window.print()} className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-sand bg-white text-navy text-sm font-medium hover:bg-sand/40 transition-colors"><Printer size={15} /> Print</button>
         </div>
 
-        {/* Success header */}
         <div className="bg-white rounded-2xl border border-sand/60 p-8 text-center">
           <div className="w-16 h-16 rounded-full bg-green-100 flex items-center justify-center mx-auto mb-4">
             <Check className="text-green-600" size={32} />
@@ -66,7 +73,6 @@ export default function BookingConfirmation() {
           </div>
         </div>
 
-        {/* Stay summary */}
         <div className="mt-5 bg-white rounded-2xl border border-sand/60 p-6">
           <h2 className="font-display text-lg font-bold text-navy flex items-center gap-2"><CalendarDays size={18} className="text-gold" /> Stay Summary</h2>
           <div className="mt-4 grid sm:grid-cols-2 gap-4 text-sm">
@@ -79,7 +85,6 @@ export default function BookingConfirmation() {
           </div>
         </div>
 
-        {/* Guest & billing */}
         <div className="mt-5 grid sm:grid-cols-2 gap-5">
           <div className="bg-white rounded-2xl border border-sand/60 p-6">
             <h3 className="font-semibold text-navy text-sm mb-3">Guest Details</h3>

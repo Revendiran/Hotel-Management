@@ -1,160 +1,205 @@
-import React, { createContext, useState, useContext, useEffect } from 'react';
-import { base44 } from '@/api/base44Client';
-import { appParams } from '@/lib/app-params';
-import { createAxiosClient } from '@base44/sdk/dist/utils/axios-client';
+import React, { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react';
+import { supabase } from '@/api/supabaseClient';
 
 const AuthContext = createContext();
 
-export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(null);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [isLoadingAuth, setIsLoadingAuth] = useState(true);
-  const [isLoadingPublicSettings, setIsLoadingPublicSettings] = useState(true);
-  const [authError, setAuthError] = useState(null);
-  const [authChecked, setAuthChecked] = useState(false);
-  const [appPublicSettings, setAppPublicSettings] = useState(null); // Contains only { id, public_settings }
+const STAFF_ROLES = ['admin', 'manager', 'staff'];
 
-  useEffect(() => {
-    checkAppState();
+export function AuthProvider({ children }) {
+  const [user, setUser] = useState(null);
+  const [profile, setProfile] = useState(null);
+  const [isLoadingAuth, setIsLoadingAuth] = useState(true);
+  const [authError, setAuthError] = useState(null);
+
+  const activeFetchingId = useRef(null);
+  const loadedUserId = useRef(null);
+
+  const fetchProfile = useCallback(async (userId, force = false) => {
+    if (!userId) {
+      setProfile(null);
+      loadedUserId.current = null;
+      return null;
+    }
+
+    if (!force && (loadedUserId.current === userId || activeFetchingId.current === userId)) {
+      return null;
+    }
+
+    activeFetchingId.current = userId;
+
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', userId)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      loadedUserId.current = userId;
+      setProfile(data || null);
+      return data;
+    } catch (err) {
+      console.error('Error fetching user profile:', err);
+      return null;
+    } finally {
+      activeFetchingId.current = null;
+    }
   }, []);
 
-  const checkAppState = async () => {
-    try {
-      setIsLoadingPublicSettings(true);
-      setAuthError(null);
-      
-      // First, check app public settings (with token if available)
-      // This will tell us if auth is required, user not registered, etc.
-      const appClient = createAxiosClient({
-        baseURL: `/api/apps/public`,
-        headers: {
-          'X-App-Id': appParams.appId
-        },
-        token: appParams.token, // Include token if available
-        interceptResponses: true
-      });
-      
+  useEffect(() => {
+    let isMounted = true;
+
+    const initAuth = async () => {
       try {
-        const publicSettings = await appClient.get(`/prod/public-settings/by-id/${appParams.appId}`);
-        setAppPublicSettings(publicSettings);
-        
-        // If we got the app public settings successfully, check if user is authenticated
-        if (appParams.token) {
-          await checkUserAuth();
-        } else {
-          setIsLoadingAuth(false);
-          setIsAuthenticated(false);
-          setAuthChecked(true);
+        const { data: { session }, error } = await supabase.auth.getSession();
+        if (!isMounted) return;
+
+        if (error) {
+          setAuthError(error.message);
+          return;
         }
-        setIsLoadingPublicSettings(false);
-      } catch (appError) {
-        console.error('App state check failed:', appError);
-        
-        // Handle app-level errors
-        if (appError.status === 403 && appError.data?.extra_data?.reason) {
-          const reason = appError.data.extra_data.reason;
-          if (reason === 'auth_required') {
-            setAuthError({
-              type: 'auth_required',
-              message: 'Authentication required'
-            });
-          } else if (reason === 'user_not_registered') {
-            setAuthError({
-              type: 'user_not_registered',
-              message: 'User not registered for this app'
-            });
-          } else {
-            setAuthError({
-              type: reason,
-              message: appError.message
-            });
-          }
+
+        if (session?.user) {
+          setUser(session.user);
+          await fetchProfile(session.user.id, true);
         } else {
-          setAuthError({
-            type: 'unknown',
-            message: appError.message || 'Failed to load app'
-          });
+          setUser(null);
+          setProfile(null);
+          loadedUserId.current = null;
         }
-        setIsLoadingPublicSettings(false);
-        setIsLoadingAuth(false);
+      } catch (err) {
+        console.error('Session init error:', err);
+      } finally {
+        if (isMounted) setIsLoadingAuth(false);
       }
-    } catch (error) {
-      console.error('Unexpected error:', error);
-      setAuthError({
-        type: 'unknown',
-        message: error.message || 'An unexpected error occurred'
-      });
-      setIsLoadingPublicSettings(false);
+    };
+
+    initAuth();
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (!isMounted) return;
+
+      if (session?.user) {
+        setUser(session.user);
+        if (event === 'SIGNED_IN' || event === 'USER_UPDATED' || loadedUserId.current !== session.user.id) {
+          await fetchProfile(session.user.id, true);
+        }
+      } else {
+        loadedUserId.current = null;
+        setUser(null);
+        setProfile(null);
+      }
+
       setIsLoadingAuth(false);
+    });
+
+    return () => {
+      isMounted = false;
+      subscription?.unsubscribe();
+    };
+  }, [fetchProfile]);
+
+  const login = async (email, password) => {
+    setAuthError(null);
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
+    if (error) {
+      setAuthError(error.message);
+      throw error;
     }
+    await fetchProfile(data.user.id, true);
+    return data;
   };
 
-  const checkUserAuth = async () => {
+  const signUp = async (email, password, fullName) => {
+    setAuthError(null);
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim(),
+      password,
+      options: {
+        data: {
+          full_name: fullName.trim(),
+          role: 'guest',
+        },
+      },
+    });
+    if (error) {
+      setAuthError(error.message);
+      throw error;
+    }
+    return data;
+  };
+
+  const logout = async () => {
     try {
-      // Now check if the user is authenticated
-      setIsLoadingAuth(true);
-      const currentUser = await base44.auth.me();
-      setUser(currentUser);
-      setIsAuthenticated(true);
-      setIsLoadingAuth(false);
-      setAuthChecked(true);
-    } catch (error) {
-      console.error('User auth check failed:', error);
-      setIsLoadingAuth(false);
-      setIsAuthenticated(false);
-      setAuthChecked(true);
-      
-      // If user auth fails, it might be an expired token
-      if (error.status === 401 || error.status === 403) {
-        setAuthError({
-          type: 'auth_required',
-          message: 'Authentication required'
-        });
-      }
+      await supabase.auth.signOut();
+    } catch (err) {
+      console.error('Logout error:', err);
+    } finally {
+      loadedUserId.current = null;
+      setUser(null);
+      setProfile(null);
     }
   };
 
-  const logout = (shouldRedirect = true) => {
-    setUser(null);
-    setIsAuthenticated(false);
-    
-    if (shouldRedirect) {
-      // Use the SDK's logout method which handles token cleanup and redirect
-      base44.auth.logout(window.location.href);
-    } else {
-      // Just remove the token without redirect
-      base44.auth.logout();
+  const resetPassword = async (email) => {
+    setAuthError(null);
+    const { data, error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: `${window.location.origin}/reset-password`,
+    });
+    if (error) {
+      setAuthError(error.message);
+      throw error;
     }
+    return data;
   };
 
-  const navigateToLogin = () => {
-    // Use the SDK's redirectToLogin method
-    base44.auth.redirectToLogin(window.location.href);
+  const refreshProfile = useCallback(() => {
+    if (user?.id) {
+      return fetchProfile(user.id, true);
+    }
+    return Promise.resolve(null);
+  }, [user?.id, fetchProfile]);
+
+  // Robust multi-source role extraction
+  const rawRole =
+    profile?.role ||
+    user?.user_metadata?.role ||
+    user?.app_metadata?.role ||
+    'guest';
+  const userRole = String(rawRole).toLowerCase().trim();
+
+  const isStaff = STAFF_ROLES.includes(userRole);
+  const isAdmin = userRole === 'admin';
+
+  const value = {
+    user,
+    profile,
+    role: userRole,
+    isStaff,
+    isAdmin,
+    isAuthenticated: !!user,
+    isLoadingAuth,
+    loading: isLoadingAuth,
+    authError,
+    login,
+    signUp,
+    logout,
+    signOut: logout,
+    resetPassword,
+    refreshProfile,
   };
 
-  return (
-    <AuthContext.Provider value={{ 
-      user, 
-      isAuthenticated, 
-      isLoadingAuth,
-      isLoadingPublicSettings,
-      authError,
-      appPublicSettings,
-      authChecked,
-      logout,
-      navigateToLogin,
-      checkUserAuth,
-      checkAppState
-    }}>
-      {children}
-    </AuthContext.Provider>
-  );
-};
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
 
-export const useAuth = () => {
+export function useAuth() {
   const context = useContext(AuthContext);
   if (!context) {
     throw new Error('useAuth must be used within an AuthProvider');
   }
   return context;
-};
+}
