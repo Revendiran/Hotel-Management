@@ -22,3 +22,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Environment overrides (keep templates only)
+.env
+.env.*
+!.env.example

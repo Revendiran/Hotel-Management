@@ -14,3 +14,9 @@ The React Compiler is not enabled on this template because of its impact on dev 
 ## Expanding the Oxlint configuration
 
 If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+
+## Configure Supabase
+
+Copy `.env.example` to `.env.local`. Set `VITE_SUPABASE_URL` to the Supabase project URL and `VITE_SUPABASE_ANON_KEY` to the project's publishable or legacy `anon` key. Then run `npm ci` and `npm run dev`.
+
+For hosted builds, set the same two variables in the hosting platform before running `npm run build`. Vite exposes `VITE_` values to the browser. Never put a Supabase secret or `service_role` key in a `VITE_` variable.
